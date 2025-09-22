@@ -1,0 +1,542 @@
+#include <stdio.h>
+#include <stdlib.h>
+#include <math.h>
+#include <iostream>    
+#include <algorithm>
+#include <vector> 
+#include <ctime>        
+#include <cstdlib>
+#include <initializer_list>
+#include <stack>
+#include <chrono>
+#include <sstream>
+#include <string>
+#include <set>
+#include <armadillo>
+#include <xlnt/xlnt.hpp>
+#include <map>
+
+using namespace std;
+using namespace arma;
+
+//floyd-warshallov algoritam
+umat floyd_warshall(umat graph, int n) {
+	umat sol = graph;
+	for (int k = 0; k < n; k++) {
+		for (int i = 0; i < n; i++) {
+			for (int j = 0; j < n; j++) {
+				if (sol(i,k) + sol(k,j) < sol(i,j))
+					sol(i,j) = sol(i,k) + sol(k,j);
+			}
+		}
+	}
+	return sol;
+}
+
+//funkcija koja vraca vektor prvih k parnih brojeva
+uvec OddEvenSample(int k) {
+	uvec sol(k);
+	for (int i = 0; i < k; i++) {
+		sol(i) = 2 * i;
+	}
+	return sol;
+}
+
+//funkcija koja za dato resenje vraca vektor najblizih otvorenih facility-ja za svakog klijenta
+uvec vec_closest_fac(uvec bee, uvec client, umat d, int n, int p) {
+	
+	uvec closest_fac (n/2, fill::zeros);
+	
+	for (int j = 0; j < n / 2; j++) {
+		long long curmin = LLONG_MAX;
+		for (int i = 0; i < p; i++) {
+			long long dist = d(bee(i), client(j));
+			if (dist < curmin) {
+				curmin = dist;
+				closest_fac(j) = bee(i);
+			}
+		}
+	}
+
+	return closest_fac;
+}
+
+//funkcija koja takodje vraca vektor najblizih otvorenih facility-ja za svakog klijenta, ali ovaj put imamo pocetni vektor
+//a po jedan objekat se otvori i zatvori
+//imamo vremensko ubrzanje u odnosu da smo racunali ispocetka
+uvec vec_closest_fac_change(uvec closest_fac_start, int add, int del, uvec bee, uvec client, umat d, int n, int p) {
+	
+	uvec sol(n / 2, fill::zeros);
+	
+	for (int j = 0; j < n / 2; j++) {
+		if (d(add, client(j)) < d(closest_fac_start(j), client(j))) {
+			sol(j) = add;
+			continue;
+		}
+
+		if (closest_fac_start(j) == del) {
+			long long curmin = LLONG_MAX;
+			for (int i = 0; i < p; i++) {
+
+				long long dist;
+				if (bee(i) != del)
+					dist = d(bee(i), client(j));
+				else dist = LLONG_MAX;
+
+				if (dist < curmin) {
+					curmin = dist;
+					sol(j) = bee(i);
+				}
+			}
+			if (d(add, client(j)) < curmin)
+				sol(j) = add;
+			continue;
+		}
+
+		sol(j) = closest_fac_start(j);
+	}
+
+	return sol;
+}
+
+//funkcija koja za vektor klijenata i njima najblizih otvorenih facility-ja vraca vrednost funkcije cilja
+long long eval(uvec client, uvec closest_fac, umat d) {
+	long long sol = 0;
+
+	for (int i = 0; i < client.size(); i++)
+		sol += d(client(i), closest_fac(i));
+
+	return sol;
+}
+
+//funckija koja vraca potencijal (sumu dva najbliza klijenta) za svaki facility
+umat pow(uvec facilities, uvec clients, umat dist) {
+	int fac_sz = facilities.n_elem;
+
+	umat sol(fac_sz, 2);
+
+	for (int i = 0; i < fac_sz; i++) {
+		rowvec curdists = conv_to<rowvec>::from(dist.row(facilities(i))); //da li se indeksira u pozivu od 0 ili 1 ?
+
+		uvec even_indices = regspace<uvec>(0, 2, curdists.n_elem - 1);
+		rowvec new_curdists = conv_to<rowvec>::from(curdists(even_indices));
+
+		vec sorted_dists = sort(new_curdists.t());
+
+		int sum_2_closest_clients = sum(sorted_dists.head(2));
+
+		sol(i, 0) = sum_2_closest_clients; 
+		sol(i, 1) = facilities[i];
+	}
+
+
+	uvec indices = sort_index(sol.col(0), "descend");
+	sol = sol.rows(indices);
+
+	return sol;
+}
+
+//ova funkcija nam treba za racunanje parametara op i cl u funkciji moves
+int calc(int n) {
+	if (n <= 100)
+		return 25 - (n / 5);
+	return 5 - (n / 200);
+}
+
+//funkcija koja vraca moguce poteze od trenutnog resenja
+umat moves(int sz_fac, uvec facilities, uvec curbee, int sz_bee, mat power) {
+
+	uvec open_facilities = curbee;
+
+	int op, cl, start_op, start_cl;
+
+	start_op = calc(2*sz_fac);
+	start_cl = calc(2*sz_fac);
+
+	op = min(start_op, (int)(sz_fac - open_facilities.size()) );
+	cl = min(start_cl, (int)open_facilities.size());
+
+	uvec to_open(op);
+	int cur = 0;
+	for (int i = 0; i < sz_fac; i++) {
+		if (!arma::any(open_facilities == power(i, 1))) {
+			to_open(cur) = power(i, 1);
+			cur++;
+			if (cur == op) break;
+		}
+	}
+
+	uvec to_close(cl);
+	cur = 0;
+	for (int i = 0; i < sz_fac; i++) {
+		if (any(open_facilities == power(sz_fac - 1 - i, 1))) {
+			to_close(cur) = power(sz_fac - 1 - i, 1);
+			cur++;
+			if (cur == cl) break;
+		}
+	}
+	
+
+	umat sol(op*cl, 2);
+	int idx = 0;
+	for (int i = 0; i < op; i++) {
+		for (int j = 0; j < cl; j++) {
+			sol(idx, 0) = to_open(i);
+			sol(idx, 1) = to_close(j);
+			idx++;
+		}
+	}
+
+	return sol;
+}
+
+//funkcija koja pravi novo resenje tako sto po jedan element izbaci i ubaci
+uvec make_bee(uvec bee, int add, int del) {
+	bee.transform([=](int val) { return (val == del) ? add : val; });
+
+	//cout << "hereeee" << endl;
+
+	return bee;
+}
+
+//random k razlicitih elemenata od 0 do n-1 
+uvec randsample(int n, int k) {
+	arma_rng::set_seed_random();
+	uvec curArray = regspace<uvec>(0, n - 1);
+	uvec sol(k);
+
+	for (int i = 0; i < k; i++) {
+		int d = rand() % (n - i); 
+		sol(i) = curArray(d); 
+		curArray.shed_row(d);
+	}
+
+	return sol;
+}
+
+
+int main(int, char**) {
+	FILE* file;
+
+	vector<string> instances = 
+	{"pmed1", "pmed2", "pmed3", "pmed6", "pmed7", "pmed8",
+	"pmed11", "pmed12", "pmed17", "pmed18",
+	"i20_1", "i20_2", "i30_1",
+	"i30_2", "i40_1", "i40_2", "i50_1", "i50_2",
+	"i50_3", "i50_4", "i150_1", "i150_2",
+	"i150_3", "i150_4", "i250_1", "i250_2", "i250_3" };
+
+		
+
+	vector<int> coefs = { 4, 8, 16 };
+
+	std::string filename = "results_22_9.txt";
+	std::ofstream res(filename);
+
+	for (string ins : instances) {
+		for (int coef : coefs) {
+
+			for (int num_it = 0; num_it < 10; num_it++) {
+
+				const double MAX = 1e9;
+
+				std::string basePath = "C:\\Users\\cerim\\source\\repos\\OPMP_BeeColonyTry2\\OPMP_BeeColonyTry2\\";
+				std::string fullPath = basePath + ins + ".txt";
+
+				file = fopen(fullPath.c_str(), "r");
+				if (file == NULL) {
+					printf("Error!");
+					exit(1);
+				}
+
+				int n, m, p;
+
+				fscanf(file, "%d", &n);
+				fscanf(file, "%d", &m);
+				fscanf(file, "%d", &p);
+				std::cout << n << endl;
+
+				p = n / coef;
+
+				vector<long long> value(105);
+				vector<double> time(105);
+
+				umat graph = umat(n, n, arma::fill::ones) * numeric_limits<int>::max();
+
+				for (int i = 0; i < m; i++) {
+					int k, l;
+					fscanf(file, "%d", &k);
+					fscanf(file, "%d", &l);
+					k--;
+					l--;
+					int a;
+					fscanf(file, "%d", &a);
+					graph(k, l) = a;
+					graph(l, k) = graph(k, l);
+				}
+
+				int check;
+				fscanf(file, "%d", &check);
+
+				if (check == 777)
+					std::cout << "Podaci su uspesno ucitani." << endl;
+				else
+					std::cout << "Greska pri ucitavanju podataka." << endl;
+
+				umat d = floyd_warshall(graph, n);
+
+				uvec facility(n / 2);
+				uvec client = OddEvenSample(n / 2);
+
+				for (int i = 0; i < client.size(); i++)
+					facility(i) = client(i) + 1;
+
+				std::cout << "CLIENTS AND FACILITIES indeksirani iz dolaznog fajla" << endl;
+				for (int i = 0; i < n / 2; i++)
+					std::cout << client(i) << " ";
+				std::cout << endl;
+				for (int i = 0; i < n / 2; i++)
+					std::cout << facility(i) << " ";
+				std::cout << endl; //provera da li radi raspodela na klijente i fasilitije
+
+				auto start = std::chrono::high_resolution_clock::now();
+
+				umat power = pow(facility, client, d);
+
+				rowvec x_best = conv_to<rowvec>::from(zeros<uvec>(p));
+				double f_best = -1;
+
+				int B = 3*n + 1800;
+				int NC = 1; //broj koraka za kompletiranje resenja 
+
+				umat P(B, p);
+				for (int i = 0; i < B; i++)
+					P.row(i) = conv_to<urowvec>::from(randsample(n / 2, p));
+
+				for (int i = 0; i < B; i++) {
+					for (int j = 0; j < p; j++) {
+						P(i, j) = facility(P(i, j));
+					}
+				}
+
+				int max_iter = n/5 + 25;
+				int consecutive_same = 0;
+
+				for (int k = 0; k < max_iter; k++) {
+
+					umat resenje(B, p, arma::fill::zeros); //roj
+					vec eval_resenje(B, arma::fill::zeros);
+
+					for (int j = 0; j < NC; j++) {
+						//let unapred
+
+						for (int i = 0; i < B; i++) {
+
+
+							umat potezi = moves(n / 2, facility, conv_to<uvec>::from(P.row(i)), p, conv_to<mat>::from(power));
+							//pravimo poteze trenutne pcele	
+	
+							if (i == 0 && j == 0 && k == 0) {
+								std::cout << "Pcela od facilitija oznacenih kao u ulazu" << endl;
+								for (int y = 0; y < p; y++)
+									std::cout << P(i, y) << " ";
+								std::cout << "Potezi ove pcele " << endl;
+								for (int q = 0; q < potezi.n_rows; q++)
+									std::cout << potezi(q, 0) << " " << potezi(q, 1) << endl;
+
+							}
+
+							uvec closest_init = vec_closest_fac(conv_to<uvec>::from(P.row(i)), client, conv_to<umat>::from(d), n, p);
+							double ev = eval(client, closest_init, d);
+							//inicijalno najblizi otvoreni facilitty-ji 
+
+							mat jnew_moves(potezi.n_rows, 2, arma::fill::zeros);
+							// pridruzimo promenu vrednosti svakom potezu, sve u jednom vektoru
+
+							int cursz = 0;
+							for (int l = 0; l < potezi.n_rows; l++) {
+
+								int add = potezi(l, 0);
+								int del = potezi(l, 1);
+								uvec new_closest = vec_closest_fac_change(closest_init, add, del , conv_to<uvec>::from(P.row(i)), client, d, n, p);
+								double new_ev = eval(client, new_closest, d);
+								//novi najblizi otvoreni facility-ji
+
+								uvec new_bee = make_bee(conv_to<uvec>::from(P.row(i)), add, del);
+
+								jnew_moves(cursz, 0) = new_ev - ev;
+								jnew_moves(cursz, 1) = l;
+								cursz++;
+							}
+
+							//ruletska selekcija
+
+							uvec sorted_indices = sort_index(jnew_moves.col(0));
+							jnew_moves = jnew_moves.rows(sorted_indices);
+							double jnew_min = jnew_moves(0, 0); //najgori potez
+							double jnew_max = jnew_moves(jnew_moves.n_rows - 1, 0); //najbolji potez
+
+							vec rate(potezi.n_rows);//preko rate se svi potezi stavljaju na skalu od 0 do 1
+							double sum_rate = 0;
+
+							for (int i = 0; i < potezi.n_rows; i++) {
+								rate(i) = (jnew_moves(i, 0) - jnew_min) / (jnew_max - jnew_min);
+								sum_rate += rate(i);
+							}
+							vec prob(potezi.n_rows + 1);
+							prob(0) = 0;
+
+							for (int i = 1; i <= potezi.n_rows; i++)
+								prob(i) = prob(i - 1) + rate(i - 1) / sum_rate;
+
+							//verovatnoca poteza je proporcionalna kvalitetu njega i svih losijih
+							// tako losiji potezi imaju manju, a bolji vecu verovatnocu
+
+							double r = ((double)rand() / (RAND_MAX));
+
+							int ind = 0;
+							while (prob[ind] < r && ind < potezi.n_rows)
+								ind++;
+
+							int add = potezi(jnew_moves(max(ind - 1, 0), 1), 0);
+							int del = potezi(jnew_moves(max(ind - 1, 0), 1), 1);
+
+							uvec bee = conv_to<uvec>::from(P.row(i));
+
+							uvec ri = make_bee(bee, add, del);
+							resenje.row(i) = ri.t();
+							eval_resenje(i) = jnew_moves(max(ind - 1, 0), 0) + ev;
+						}
+						//let unazad
+
+						int u = j + 1;
+
+						double e_min = eval_resenje(0); // najgore resenje
+						double e_max = eval_resenje(0); // najbolje resenje
+						for (int i = 1; i < B; i++) {
+							e_min = min(e_min, eval_resenje(i));
+							e_max = max(e_max, eval_resenje(i));
+						}
+
+						vec o(B);
+						o(0) = (eval_resenje(0) - e_min) / (e_max - e_min); // evaluirana resenja na skali o
+						double o_max = o(0); // najbolje resenje na skali
+						for (int i = 1; i < B; i++) {
+							o(i) = (eval_resenje(i) - e_min) / (e_max - e_min);
+							o_max = max(o_max, o(i));
+						}
+
+						int reg = 0;
+						double sum_reg = 0; // suma evaluacija regrutera
+
+						mat regruters(0, 2); // regruteri - vrednost, indeks
+						vec reg_ind(B);
+
+						for (int i = 0; i < B; i++) {
+							double p_loy = exp(-(o_max - o[i]) / u); //verovatnoca lojalnosti je bliza 1 sto je 
+							// resenje bolje,
+							// i sto smo u daljim koracima 
+							double d = (double)(rand() / (RAND_MAX));
+							if (d < p_loy) { // ako je lojalna, postaje regruter
+								reg_ind(i) = true;
+								reg++;
+								sum_reg += o(i);
+
+								rowvec new_row = { o(i), (double)i }; 
+								regruters.insert_rows(regruters.n_rows, new_row);
+							}
+							else
+								reg_ind(i) = false;
+						}
+
+						for (int i = 0; i < B; i++) {
+							if (reg != 0 && !reg_ind(i)) { // ako ima regrutera, i pcela i je neregrutovana
+								vec prob(reg + 1);
+								prob(0) = 0;
+								for (int i = 0; i < reg; i++) {
+									prob(i + 1) = prob[i] + regruters(i, 0) / sum_reg;
+									// talozimo verovatnocu, proporcionalno sumi svih losijih i njega
+									// kao gore u ruletu
+								}
+
+								double dice = ((double)rand() / (RAND_MAX));
+								int ind = 0;
+								while (prob(ind) < dice && ind < reg)
+									ind++;
+								//trazi se indeks koji odgovara randomu d
+
+								resenje.row(i) = resenje.row(regruters(ind - 1, 1));
+								eval_resenje(i) = eval_resenje(regruters(ind - 1, 1));
+								//i kopira resenje koje odgovara tom indeksu, u vrednost trenutne pcele
+							}
+						}
+
+						for (int i = 0; i < B; i++)
+							P.row(i) = resenje.row(i);
+					}
+
+					rowvec previous_best = x_best;
+
+					for (int i = 0; i < B; i++) {
+						if (eval_resenje(i) > f_best) {
+							f_best = eval_resenje(i);
+							x_best = conv_to<rowvec>::from(resenje.row(i));
+						}
+					}
+
+					auto cur_time = std::chrono::high_resolution_clock::now();
+
+					if (all(x_best == previous_best))
+						consecutive_same++;
+					else consecutive_same = 0;
+
+					std::cout << k << " " << f_best << endl; //najbolja vrednost u iteraciji
+
+					value[k] = f_best;
+					std::chrono::duration<double> elapsed = cur_time - start;
+					time[k] = elapsed.count();
+
+					for (int i = 0; i < x_best.size(); i++)
+						cout << x_best(i) << " ";
+					cout << endl;
+
+					if (consecutive_same == 9)
+						break;
+				}
+
+				auto end = std::chrono::high_resolution_clock::now();
+
+
+				std::cout << ins << " "<< coef << endl;
+				x_best = sort(x_best);
+				for (int i = 0; i < p; i++)
+					std::cout << x_best(i) << " ";  //najbolja pcela na kraju
+				std::cout << endl;
+				std::cout << f_best << endl; //najbolja vrednost na kraju
+
+				std::chrono::duration<double> elapsed = end - start;
+				std::cout << "Vreme izvrsavanja: " << elapsed.count() << " seconds\n";
+
+				int k = 0;
+				while (value[k] != f_best)
+					k++;
+				std::cout << "Vreme pocetnog resenja: " << time[k] << " seconds\n";
+
+				std::cout << "end" << endl;
+
+				res << num_it << endl;
+				res << ins << " " << coef << endl;
+				res << f_best << endl;
+				res << "Pocetno vreme: " << time[k];
+				res << "Ukupno vreme: " << elapsed.count();
+				res << endl;
+
+			}
+		}
+	}
+
+	res.close();
+
+	return 0;
+
+}
